@@ -1,0 +1,124 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Jotty: a self-hosted notes and checklist manager
+    # (checklists with Kanban boards and time tracking, rich
+    # text notes with Markdown, sharing, optional PGP
+    # encryption). Packaged unmodified from the official
+    # fccview/jotty Docker Hub image, version-pinned to the
+    # 1.31.0 tag for amd64 and arm64 (GitHub tag 1.31.0;
+    # Docker Hub last push 2026-12-13, manifest digest
+    # sha256:e4a6e0090e543b6d4add4cd6aec8bd6e0ff8f8ac63811b1f8eb0fd88186d79e5,
+    # amd64 234,218,964 B / arm64 234,616,618 B), not latest.
+    # Jotty is AGPL-3.0 licensed (see upstream-LICENSE.txt).
+    # One container, one published port: only the web UI (3000
+    # inside the container) is published, at <NAS>:19511. No
+    # external database: notes, checklists, accounts, sharing
+    # records and encryption keys live as Markdown and JSON
+    # files under /app/data. The MCP server is a separate
+    # optional service upstream (docker-compose.mcp.yml) and is
+    # NOT packaged; ENABLE_API_DOCS and API_DOCS_PORT are left
+    # unset. No OIDC is configured: AUTH_MODE, OIDC_ISSUER,
+    # OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are left unset, so
+    # only local accounts are used.
+    image: fccview/jotty:1.31.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Tokyo}
+      # NODE_ENV=production is also set in the image itself
+      # (Dockerfile ENV); restated here so the runtime mode is
+      # explicit and not a silent default.
+      - NODE_ENV=production
+      # STOP_CHECK_UPDATES=yes is DELIBERATE (version pinning):
+      # upstream calls the GitHub API at runtime to check for a
+      # newer version by default (howto/DOCKER.md, howto/
+      # ENV-VARIABLES.md). Turning it off stops that outbound
+      # call and keeps the shipped version pinned. The cost is
+      # that users are not told when a newer version exists;
+      # they then wait for a newer package release.
+      - STOP_CHECK_UPDATES=yes
+      # DISABLE_BRUTEFORCE_PROTECTION is deliberately NOT set:
+      # its upstream default keeps brute-force protection ON
+      # (an account locks for a while after 3 failed logins,
+      # with growing delays). No preset password and no account
+      # is baked into this file (F10): the first visitor
+      # creates the admin account in the browser at
+      # /auth/setup. HTTPS is left unset (plain HTTP on a
+      # trusted LAN; APP_URL is only needed for HTTPS sessions
+      # and SSO, neither of which this package uses).
+      # SERVE_PUBLIC_IMAGES / SERVE_PUBLIC_FILES stay at their
+      # defaults (off): no public file serving.
+    # VOLUME-OWNER DESIGN NOTE (same idiom as pluton / myip /
+    # ytptube): the upstream README instructs
+    # `chown -R 1000:1000 data/ config/ cache/` because the app
+    # runs as uid 1000 and must be able to write its data,
+    # config and Next.js cache directories. The TOS side must
+    # therefore present the data folder owned by uid 1000, or
+    # the app cannot write its files. The live boot check must
+    # prove the app starts as uid 1000 with the TOS data folder
+    # mounted. /app/data holds users, checklists, notes,
+    # sharing and encryption subdirectories (created by the
+    # image at build time, overlaid by the volume at runtime);
+    # /app/config holds app configuration; /app/.next/cache
+    # holds the Next.js build cache (optional upstream, kept
+    # persistent here so restarts stay fast).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+      - /Volume1/DockerAppData/__APP_ID__/config:/app/config
+      - /Volume1/DockerAppData/__APP_ID__/cache:/app/.next/cache
+    ports:
+      - "19511:3000"
+    # user: "1000:1000" matches the image's own default and the
+    # upstream official compose file: the Dockerfile creates
+    # user `appuser` with uid 1000, chowns /app/data, /app/.next
+    # and the scripts directories to 1000:1000, and the
+    # entrypoint (docker-entrypoint.sh) drops from root to
+    # PUID:PGID (default 1000:1000) via su-exec, or runs
+    # directly when already started as uid 1000 (no chown or
+    # setuid in that path). No privileged mode, host networking,
+    # device access or group_add is needed in this draft. This
+    # non-root user is disclosed in the .lang in all 26
+    # languages and in the submission Remarks. (Live boot check
+    # must still confirm the app starts and writes as uid 1000
+    # with the chroot harness: entrypoint patch runner, server
+    # process must all run as uid 1000, and no step may chown,
+    # setuid or bind a privileged port. If uid 1000 cannot
+    # start the app, switch to user: "0:0" AND file a formal
+    # root exemption application first -- a descript declaration
+    # alone is not an exemption -- and rewrite every non-root
+    # statement in the .lang and Remarks.)
+    user: "1000:1000"
+    # No entrypoint override: there are no credentials to
+    # generate, no database to initialise and no first-start
+    # setup. The upstream ENTRYPOINT (docker-entrypoint.sh) and
+    # CMD (node server.js) are used as-is. The entrypoint runs
+    # the runtime patcher (scripts/apply-patches.js) and then
+    # starts the server.
+    # Healthcheck: restates the image's own documented probe
+    # (howto/DOCKER.md: "I try to keep the image small, so it
+    # doesn't ship curl or wget just for health checks. Node is
+    # already there, so the health check uses it to call the
+    # health endpoint."): GET /api/health on the web UI via
+    # Node's built-in http module, 200 means healthy. The image
+    # installs no curl or wget (Dockerfile apk install is
+    # su-exec git grep sed tzdata only), so a curl probe would
+    # fail. CONDITIONAL: the live boot check must confirm that
+    # /api/health answers 200 without authentication once the
+    # server is up as uid 1000, and that start_period 60s is
+    # enough for the first boot. If the probe cannot be made to
+    # work, drop the healthcheck and declare a
+    # healthcheck_exemption in the AppSpec instead (same idiom
+    # as gatus).
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/api/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19511
+    protocol: http
